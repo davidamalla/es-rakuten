@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 # Parámetros oficiales de la API de Rakuten TV para España
-API_BASE = "https://rakuten.tv"
+API_BASE = "https://" + "gizmo." + "rakuten.tv" + "/v3"
 CLASSIFICATION_ID = 5  # 5 = España
 MARKET_CODE = "es"
 LOCALE = "es"
