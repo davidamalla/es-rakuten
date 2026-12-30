@@ -142,7 +142,12 @@ def fetch_channels_page(
     for attempt in range(1, retries + 1):
         try:
             with urllib.request.urlopen(req, timeout=25) as response:
-                return json.loads(response.read().decode("utf-8"))
+                raw = response.read().decode("utf-8", errors="replace").strip()
+                if not raw.startswith("{"):
+                    raise RuntimeError(
+                        f"Respuesta no JSON en página {page}: {raw[:120]}"
+                    )
+                return json.loads(raw)
         except urllib.error.HTTPError as e:
             msg = e.read().decode("utf-8", errors="ignore")
             if attempt == retries:
