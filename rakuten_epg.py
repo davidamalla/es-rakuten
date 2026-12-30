@@ -2,15 +2,14 @@
 # -*- coding: utf-8 -*-
 """
 =============================================================================
- Rakuten TV España - Generador de Guía EPG (XMLTV) + Lista de Canales
+Rakuten TV España - Generador de Guía EPG (XMLTV) + Lista de Canales
 =============================================================================
- Descarga la programación de todos los canales FAST en directo de Rakuten TV
- España y genera:
-   1. Un archivo XML compatible con el estándar XMLTV (y su versión comprimida .gz).
-   2. Un archivo 'canales.txt' con el listado de todos los canales incluidos.
-
- Diseñado para ejecutarse tanto localmente como de forma desatendida en
- GitHub Actions (sin dependencias externas).
+Descarga la programación de todos los canales FAST en directo de Rakuten TV
+España y genera:
+1. Un archivo XML compatible con el estándar XMLTV (y su versión .gz).
+2. Un archivo canales.txt con el listado de todos los canales incluidos.
+Diseñado para ejecutarse tanto localmente como de forma desatendida en
+GitHub Actions (sin dependencias externas).
 =============================================================================
 """
 
@@ -24,23 +23,24 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 
 # Parámetros oficiales de la API de Rakuten TV para España
-API_BASE = "https://gizmo.rakuten.tv/v3"
-CLASSIFICATION_ID = "5"     # 5 = España
+API_BASE = "https://rakuten.tv"
+CLASSIFICATION_ID = 5  # 5 = España
 MARKET_CODE = "es"
 LOCALE = "es"
 DEVICE_IDENTIFIER = "web"
-PER_PAGE = 50               # Límite por página permitido por la API
+PER_PAGE = 50  # Límite por página permitido por la API
 
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
     ),
     "Accept": "application/json",
-    "Referer": "https://rakuten.tv/",
+    "Referer": "https://rakuten.tv",
     "Origin": "https://rakuten.tv",
 }
 
@@ -57,11 +57,69 @@ def format_xmltv_datetime(dt: datetime) -> str:
     return dt.strftime("%Y%m%d%H%M%S %z")
 
 
-def fetch_channels_page(page: int, start_dt: datetime, end_dt: datetime, retries: int = 3) -> dict:
+def normalize_image_url(url: str | None) -> str | None:
+    """Asegura que la URL de imagen tenga esquema http/https válido."""
+    if not url or not isinstance(url, str):
+        return None
+    url = url.strip()
+    if url.startswith("//"):
+        return "https:" + url
+    if url.startswith(("http://", "https://")):
+        return url
+    return None
+
+
+def extract_program_icon(
+    prog: dict,
+    fallback_icon: str | None = None,
+    debug_ch: str = "",
+) -> str | None:
+    """Extrae la imagen del programa probando claves conocidas, anidadas y respaldo del canal."""
+    p_imgs = prog.get("images") or {}
+    preferred_keys = (
+        "snapshot",
+        "snapshot_webp",
+        "artwork",
+        "artwork_webp",
+        "artwork_negative",
+        "landscape",
+        "thumbnail",
+    )
+
+    for key in preferred_keys:
+        found = normalize_image_url(p_imgs.get(key))
+        if found:
+            return found
+
+    for val in p_imgs.values():
+        if isinstance(val, str):
+            found = normalize_image_url(val)
+            if found:
+                return found
+        elif isinstance(val, dict):
+            for nested in val.values():
+                found = normalize_image_url(nested)
+                if found:
+                    return found
+
+    if debug_ch:
+        print(
+            f"    [DEBUG sin imagen propia] Canal={debug_ch} | "
+            f"Prog={prog.get('title')} | keys={list(p_imgs.keys())}"
+        )
+
+    return normalize_image_url(fallback_icon)
+
+
+def fetch_channels_page(
+    page: int,
+    start_dt: datetime,
+    end_dt: datetime,
+    retries: int = 3,
+) -> dict:
     """Solicita una página de canales junto a sus programas para la ventana temporal indicada."""
     starts_str = start_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
     ends_str = end_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-
     params = (
         f"classification_id={CLASSIFICATION_ID}"
         f"&device_identifier={DEVICE_IDENTIFIER}"
@@ -78,7 +136,6 @@ def fetch_channels_page(page: int, start_dt: datetime, end_dt: datetime, retries
         f"&per_page={PER_PAGE}"
         f"&page={page}"
     )
-
     url = f"{API_BASE}/live_channels?{params.replace(':', '%3A')}"
     req = urllib.request.Request(url, headers=HEADERS)
 
@@ -95,26 +152,27 @@ def fetch_channels_page(page: int, start_dt: datetime, end_dt: datetime, retries
             if attempt == retries:
                 raise RuntimeError(f"Error de conexión en página {page}: {e}")
             time.sleep(2 * attempt)
-
     return {}
 
 
-def download_epg_data(days: int = 2) -> tuple[list, list]:
+def download_epg_data(days: int = 2, debug_images: bool = False) -> tuple[list, list]:
     """Descarga todos los canales y sus programas correspondientes."""
     now_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     end_utc = now_utc + timedelta(days=days)
 
     print(f"[*] Obteniendo guía EPG para {days} día(s)...")
-    print(f"[*] Período: {now_utc.strftime('%Y-%m-%d %H:%M UTC')} hasta {end_utc.strftime('%Y-%m-%d %H:%M UTC')}")
+    print(
+        f"[*] Período: {now_utc.strftime('%Y-%m-%d %H:%M UTC')} "
+        f"hasta {end_utc.strftime('%Y-%m-%d %H:%M UTC')}"
+    )
 
     channels = []
     programmes = []
-
     page = 1
     total_pages = 1
 
     while page <= total_pages:
-        print(f"  -> Descargando página {page}/{total_pages}...", flush=True)
+        print(f" -> Descargando página {page}/{total_pages}...", flush=True)
         data = fetch_channels_page(page, now_utc, end_utc)
         items = data.get("data", [])
         if not items:
@@ -129,7 +187,7 @@ def download_epg_data(days: int = 2) -> tuple[list, list]:
             ch_number = ch.get("channel_number")
 
             imgs = ch.get("images") or {}
-            ch_icon = (
+            ch_icon = normalize_image_url(
                 imgs.get("artwork_negative")
                 or imgs.get("artwork")
                 or imgs.get("snapshot")
@@ -171,9 +229,11 @@ def download_epg_data(days: int = 2) -> tuple[list, list]:
                 except (ValueError, TypeError, KeyError):
                     continue
 
-                p_imgs = prog.get("images") or {}
-                p_icon = p_imgs.get("snapshot") or p_imgs.get("snapshot_webp")
-
+                p_icon = extract_program_icon(
+                    prog,
+                    fallback_icon=ch_icon,
+                    debug_ch=ch_title if debug_images else "",
+                )
                 p_class = prog.get("classification") or {}
                 p_rating = p_class.get("name") or p_class.get("age") or age_rating
 
@@ -221,19 +281,16 @@ def build_xmltv(channels: list, programmes: list) -> ET.ElementTree:
     """Genera la estructura XMLTV estándar."""
     root = ET.Element("tv")
     root.set("generator-info-name", "RakutenTV-ES-EPG-Generator")
-    root.set("generator-info-url", "https://rakuten.tv/es")
+    root.set("generator-info-url", "https://rakuten.tv")
     root.set("source-info-name", "Rakuten TV España Live Channels")
 
     for ch in channels:
         ch_elem = ET.SubElement(root, "channel", id=str(ch["id"]))
-
         name_elem = ET.SubElement(ch_elem, "display-name", lang="es")
         name_elem.text = sanitize_text(ch["title"])
-
         if ch.get("number"):
             num_elem = ET.SubElement(ch_elem, "display-name")
             num_elem.text = str(ch["number"])
-
         if ch.get("icon"):
             ET.SubElement(ch_elem, "icon", src=ch["icon"])
 
@@ -245,25 +302,19 @@ def build_xmltv(channels: list, programmes: list) -> ET.ElementTree:
             start=format_xmltv_datetime(pr["start"]),
             stop=format_xmltv_datetime(pr["end"]),
         )
-
         title_elem = ET.SubElement(prog_elem, "title", lang="es")
         title_elem.text = sanitize_text(pr["title"])
-
         if pr.get("subtitle"):
             sub_elem = ET.SubElement(prog_elem, "sub-title", lang="es")
             sub_elem.text = sanitize_text(pr["subtitle"])
-
         if pr.get("description"):
             desc_elem = ET.SubElement(prog_elem, "desc", lang="es")
             desc_elem.text = sanitize_text(pr["description"])
-
         for tag in pr.get("tags") or []:
             cat_elem = ET.SubElement(prog_elem, "category", lang="es")
             cat_elem.text = sanitize_text(tag)
-
         if pr.get("icon"):
             ET.SubElement(prog_elem, "icon", src=pr["icon"])
-
         if pr.get("rating"):
             rating_elem = ET.SubElement(prog_elem, "rating", system="ES")
             val_elem = ET.SubElement(rating_elem, "value")
@@ -276,14 +327,13 @@ def build_xmltv(channels: list, programmes: list) -> ET.ElementTree:
 def save_channels_txt(channels: list, filepath: str):
     """Guarda el listado de nombres de canales ordenados alfabéticamente en un fichero de texto."""
     print(f"[*] Guardando listado de canales en: {filepath}...")
-    
-    # Extraer nombres únicos y ordenarlos alfabéticamente sin distinguir mayúsculas
-    names = sorted(list({ch["title"] for ch in channels if ch.get("title")}), key=lambda s: s.lower())
-
+    names = sorted(
+        list({ch["title"] for ch in channels if ch.get("title")}),
+        key=lambda s: s.lower(),
+    )
     with open(filepath, "w", encoding="utf-8") as f:
         for name in names:
             f.write(f"{name}\n")
-
     print(f"[OK] Fichero de canales guardado ({len(names)} canales).")
 
 
@@ -292,27 +342,35 @@ def main():
         description="Generador de XMLTV EPG y canales.txt para Rakuten TV España."
     )
     parser.add_argument(
-        "-o", "--output",
+        "-o",
+        "--output",
         default="rakuten_es_epg.xml",
         help="Ruta del archivo XMLTV de salida (por defecto: rakuten_es_epg.xml)",
     )
     parser.add_argument(
-        "-d", "--days",
+        "-d",
+        "--days",
         type=int,
         default=2,
         help="Días de programación a descargar (1 a 5, por defecto: 2)",
     )
     parser.add_argument(
-        "-z", "--gzip",
+        "-z",
+        "--gzip",
         action="store_true",
         help="Generar además la versión comprimida en .xml.gz",
     )
     parser.add_argument(
-        "-c", "--channels-txt",
+        "-c",
+        "--channels-txt",
         default="canales.txt",
         help="Ruta del archivo de texto con el listado de nombres de canales (por defecto: canales.txt)",
     )
-
+    parser.add_argument(
+        "--debug-images",
+        action="store_true",
+        help="Muestra en consola los programas que no traen imagen propia en la API",
+    )
     args = parser.parse_args()
 
     days = max(1, min(args.days, 5))
@@ -321,10 +379,13 @@ def main():
 
     xml_out_path = args.output
     txt_out_path = args.channels_txt
-
     start_time = time.time()
+
     try:
-        channels, programmes = download_epg_data(days=days)
+        channels, programmes = download_epg_data(
+            days=days,
+            debug_images=args.debug_images,
+        )
 
         # 1. Guardar canales.txt
         if txt_out_path:
@@ -333,19 +394,20 @@ def main():
         # 2. Construir y guardar XMLTV
         print("[*] Construyendo XMLTV...")
         tree = build_xmltv(channels, programmes)
-
         print(f"[*] Guardando EPG en: {xml_out_path}...")
         xml_bytes = ET.tostring(tree.getroot(), encoding="utf-8", xml_declaration=True)
-
         with open(xml_out_path, "wb") as f:
             f.write(xml_bytes)
-
         size_mb = os.path.getsize(xml_out_path) / (1024 * 1024)
         print(f"[OK] XML guardado: {xml_out_path} ({size_mb:.2f} MB)")
 
         # 3. Guardar versión .xml.gz si se solicita
         if args.gzip:
-            gz_out_path = xml_out_path + ".gz" if not xml_out_path.endswith(".gz") else xml_out_path
+            gz_out_path = (
+                xml_out_path + ".gz"
+                if not xml_out_path.endswith(".gz")
+                else xml_out_path
+            )
             print(f"[*] Comprimiendo en gzip: {gz_out_path}...")
             with gzip.open(gz_out_path, "wb") as f:
                 f.write(xml_bytes)
@@ -354,8 +416,8 @@ def main():
 
         elapsed = time.time() - start_time
         print(f"\n[OK] ¡Proceso completado en {elapsed:.2f} segundos!")
-        print(f"     Total canales: {len(channels)}")
-        print(f"     Total programas: {len(programmes)}")
+        print(f"  Total canales:   {len(channels)}")
+        print(f"  Total programas: {len(programmes)}")
 
     except KeyboardInterrupt:
         print("\n[!] Proceso detenido por el usuario.")
